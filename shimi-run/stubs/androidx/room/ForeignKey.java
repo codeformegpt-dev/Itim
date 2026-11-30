@@ -1,0 +1,1 @@
+package androidx.room; public @interface ForeignKey { Class<?> entity(); String[] parentColumns(); String[] childColumns(); int onDelete() default 1; int onUpdate() default 1; boolean deferred() default false; int NO_ACTION=1; int RESTRICT=2; int SET_NULL=3; int SET_DEFAULT=4; int CASCADE=5; }
