@@ -1,30 +1,30 @@
 package com.itim.app.shimiTests;
 
 import com.itim.app.model.content.Component;
-import com.itim.app.model.content.DefaultSourceSchedule;
 import com.itim.app.model.content.SchedulePortion;
 import com.itim.app.model.content.Source;
-import com.itim.app.model.content.SourceLevel;
 import com.itim.app.model.content.SourceSchedule;
+import com.itim.app.model.state.DailyStatus;
 import com.itim.app.model.state.Mode;
+import com.itim.app.model.state.Progress;
 
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
+import java.time.format.DateTimeFormatter;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Scanner;
 import java.util.Set;
 
 /**
- * תפריט בטרמינל שמדמה את הזרימה של האפליקציה:
- * בחירת מסלול (יומי או חופשי), בחירת מקור, והצגת המקור.
- * הנתונים מגיעים מ-FakeContentDb.
+ * המסכים, בטרמינל. כאן רק הדפסה וקלט.
+ * הלוגיקה: DailyProcess (התהליך המרכזי) ו-PersonalProcess (התהליך המשני).
+ * הנתונים: FakeContentDb (תוכן, לקריאה בלבד) ו-FakePersonalDb (המצב של הלומד).
  */
 public class Main {
 
-    // Scanner אחד לכל התוכנית: קורא שורות מהמקלדת.
     private static final Scanner scanner = new Scanner(System.in);
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+    private static final int PAGE_SIZE = 2; // כמה עלים מוצגים בכל פעם
 
     public static void main(String[] args) {
         System.out.println("ברוך הבא לעתים (גרסת טרמינל) 📖");
@@ -35,33 +35,24 @@ public class Main {
                 System.out.println("להתראות!");
                 return;
             }
-
-            Source source = chooseSource();
-            if (source == null) {
-                continue; // חזרה לבחירת מסלול
-            }
-
             if (mode == Mode.DAILY) {
-                showDaily(source);
+                dailyMenu();
             } else {
-                showPersonal(source);
+                Source source = chooseSource();
+                if (source != null) {
+                    personalReader(source);
+                }
             }
-
-            System.out.println();
-            System.out.println("(Enter לחזרה לתפריט)");
-            scanner.nextLine();
         }
     }
 
-    // ================= שלב 1: מסלול =================
+    // ================= מסך 1: בחירת מסלול =================
 
-    /** מחזיר את המסלול שנבחר, או null ליציאה. */
     private static Mode chooseMode() {
         title("בחר מסלול");
         System.out.println("1. יומי");
         System.out.println("2. חופשי");
         System.out.println("0. יציאה");
-
         int choice = readNumber(0, 2);
         if (choice == 1) {
             return Mode.DAILY;
@@ -72,9 +63,104 @@ public class Main {
         return null;
     }
 
-    // ================= שלב 2: מקור =================
+    // ================= התהליך המרכזי: המסלול היומי =================
 
-    /** מחזיר את המקור שנבחר, או null לחזרה. */
+    /** רשימת המקורות עם המצב של כל אחד היום (SCR-02). */
+    private static void dailyMenu() {
+        while (true) {
+            title("יומי · היום: " + FakeToday.today().format(DATE));
+            List<Source> sources = FakeContentDb.getSources();
+            for (int i = 0; i < sources.size(); i++) {
+                Source s = sources.get(i);
+                DailyStatus status = DailyProcess.computeStatus(s);
+                System.out.println((i + 1) + ". " + s.getLabel() + "   " + statusText(status)
+                        + "   (" + scheduleTitle(s.getId()) + ")");
+            }
+            System.out.println("9. עבור ליום הבא ⏭");
+            System.out.println("0. חזרה");
+
+            int choice = readNumber(0, 9);
+            if (choice == 0) {
+                return;
+            }
+            if (choice == 9) {
+                FakeToday.nextDay();
+            } else if (choice <= sources.size()) {
+                dailyReader(sources.get(choice - 1));
+            } else {
+                System.out.println("אין מקור במספר הזה.");
+            }
+        }
+    }
+
+    /** מסך הלימוד היומי (SCR-04): ההספק של "התאריך שלי", עמוד אחרי עמוד. */
+    private static void dailyReader(Source source) {
+        long sourceId = source.getId();
+        LocalDate effective = DailyProcess.getEffectiveDate(sourceId);
+        SchedulePortion portion = DailyProcess.getPortion(sourceId, effective);
+
+        title(source.getLabel() + " | " + scheduleTitle(sourceId) + " | " + effective.format(DATE));
+        if (portion == null) {
+            System.out.println("אין הספק בתאריך הזה.");
+            pause();
+            return;
+        }
+        if (portion.getTitle() != null) {
+            System.out.println("ההספק: " + portion.getTitle());
+        }
+
+        Component start = ContentQueries.getComponent(portion.getStartComponentId());
+        Component end = ContentQueries.getComponent(portion.getEndComponentId());
+        List<Component> leaves = ContentQueries.getLeaves(sourceId, start.getOrderIndex(), end.getOrderIndex());
+
+        // מאיפה מתחילים: מהמקום השמור, אם הוא בתוך ההספק (BR-14). אחרת מההתחלה.
+        int index = 0;
+        Progress saved = FakePersonalDb.getProgress(Mode.DAILY, sourceId);
+        if (saved != null) {
+            for (int i = 0; i < leaves.size(); i++) {
+                if (leaves.get(i).getId() == saved.getComponentId()) {
+                    index = i;
+                    System.out.println("(ממשיכים מאיפה שעצרת)");
+                }
+            }
+        }
+
+        Set<Long> printedHeaders = new HashSet<>();
+        while (true) {
+            int pageEnd = Math.min(index + PAGE_SIZE, leaves.size());
+            printLeaves(sourceId, leaves.subList(index, pageEnd), printedHeaders);
+
+            System.out.println();
+            if (pageEnd == leaves.size()) {
+                System.out.println("— סוף ההספק —");
+                System.out.println("1. סיימתי ✓");
+                System.out.println("0. חזרה");
+                if (readNumber(0, 1) == 1) {
+                    DailyProcess.markCompleted(sourceId);
+                    System.out.println("כל הכבוד! ההספק של " + effective.format(DATE) + " הושלם 🎉");
+                    pause();
+                }
+                return;
+            }
+
+            System.out.println("1. המשך");
+            System.out.println("2. עצור כאן (שמור מקום)");
+            System.out.println("0. חזרה");
+            int choice = readNumber(0, 2);
+            if (choice == 1) {
+                index = pageEnd;
+            } else {
+                if (choice == 2) {
+                    DailyProcess.savePosition(sourceId, leaves.get(index).getId());
+                    System.out.println("המקום נשמר.");
+                }
+                return;
+            }
+        }
+    }
+
+    // ================= התהליך המשני: לימוד חופשי =================
+
     private static Source chooseSource() {
         title("בחר מקור");
         List<Source> sources = FakeContentDb.getSources();
@@ -82,149 +168,101 @@ public class Main {
             System.out.println((i + 1) + ". " + sources.get(i).getLabel());
         }
         System.out.println("0. חזרה");
-
         int choice = readNumber(0, sources.size());
         if (choice == 0) {
             return null;
         }
-        return sources.get(choice - 1); // ברשימה סופרים מ-0, בתפריט מ-1
+        return sources.get(choice - 1);
     }
 
-    // ================= שלב 3א: מסלול יומי =================
-
-    /** מציג את ההספק של ברירת המחדל של המקור, בתאריך שהמשתמש בוחר. */
-    private static void showDaily(Source source) {
-        SourceSchedule schedule = findDefaultSchedule(source.getId());
-        if (schedule == null) {
-            System.out.println("למקור הזה אין לוח הספקים.");
-            return;
-        }
-
-        LocalDate date = readDate();
-        SchedulePortion portion = findPortion(schedule.getId(), date);
-
-        title(source.getLabel() + " | " + schedule.getTitle() + " | " + date);
-        if (portion == null) {
-            System.out.println("אין הספק בתאריך הזה.");
-            System.out.println("במסד המזויף יש הספקים רק מ-2026-11-23 עד 2026-11-27.");
-            return;
-        }
-
-        if (portion.getTitle() != null) {
-            System.out.println("ההספק: " + portion.getTitle());
-        }
-
-        Component start = findComponent(portion.getStartComponentId());
-        Component end = findComponent(portion.getEndComponentId());
-        if (start == null || end == null) {
-            System.out.println("ההספק מצביע על רכיב שלא קיים במסד.");
-            return;
-        }
-        printRange(source.getId(), start.getOrderIndex(), end.getOrderIndex());
-    }
-
-    // ================= שלב 3ב: מסלול חופשי =================
-
-    /** מציג את כל המקור מההתחלה. */
-    private static void showPersonal(Source source) {
+    /** מסך הלימוד החופשי: ממשיכים מהמקום השמור, עמוד אחרי עמוד. */
+    private static void personalReader(Source source) {
+        long sourceId = source.getId();
         title(source.getLabel() + " | לימוד חופשי");
-        printRange(source.getId(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        System.out.println(PersonalProcess.hasSavedPosition(sourceId)
+                ? "ממשיכים מאיפה שעצרת 📌"
+                : "מתחילים מההתחלה");
+
+        Component current = PersonalProcess.getStartLeaf(sourceId);
+        if (current == null) {
+            System.out.println("אין טקסט במקור הזה.");
+            pause();
+            return;
+        }
+
+        Set<Long> printedHeaders = new HashSet<>();
+        while (true) {
+            List<Component> page = PersonalProcess.getPage(sourceId, current, PAGE_SIZE);
+            printLeaves(sourceId, page, printedHeaders);
+            Component next = PersonalProcess.getNextLeaf(sourceId, page);
+
+            System.out.println();
+            if (next != null) {
+                System.out.println("1. הבא");
+            } else {
+                System.out.println("— סוף המקור —");
+            }
+            System.out.println("2. שמור מקום ויציאה");
+            System.out.println("3. התחל מחדש");
+            System.out.println("0. יציאה בלי לשמור");
+
+            int choice = readNumber(0, 3);
+            if (choice == 1 && next != null) {
+                current = next;
+            } else if (choice == 2) {
+                PersonalProcess.savePosition(sourceId, current.getId());
+                System.out.println("המקום נשמר. בפעם הבאה נמשיך מכאן.");
+                pause();
+                return;
+            } else if (choice == 3) {
+                PersonalProcess.restart(sourceId);
+                current = PersonalProcess.getStartLeaf(sourceId);
+                printedHeaders.clear();
+                System.out.println("מתחילים מחדש.");
+            } else if (choice == 0) {
+                return;
+            }
+        }
     }
 
-    // ================= הצגת טקסט =================
+    // ================= הדפסה =================
 
-    /**
-     * מדפיס את העלים של המקור שה-orderIndex שלהם בין from ל-to (כולל),
-     * ולפני כל עלה את הכותרות של האבות שלו שעוד לא הודפסו.
-     */
-    private static void printRange(long sourceId, int fromOrderIndex, int toOrderIndex) {
-        Set<Long> printedHeaders = new HashSet<>();
-
-        for (Component c : FakeContentDb.getComponents()) {
-            boolean inRange = c.getSourceId() == sourceId
-                    && c.getText() != null
-                    && c.getOrderIndex() >= fromOrderIndex
-                    && c.getOrderIndex() <= toOrderIndex;
-            if (!inRange) {
-                continue;
-            }
-
-            // הכותרות: מהאב העליון ועד האב הישיר
-            List<Component> ancestors = ancestorsOf(c);
+    /** מדפיס עלים, ולפני כל עלה את הכותרות של האבות שלו שעוד לא הודפסו. */
+    private static void printLeaves(long sourceId, List<Component> leaves, Set<Long> printedHeaders) {
+        for (Component c : leaves) {
+            List<Component> ancestors = ContentQueries.ancestorsOf(c);
             for (int depth = 1; depth <= ancestors.size(); depth++) {
                 Component header = ancestors.get(depth - 1);
                 if (printedHeaders.add(header.getId())) { // add מחזיר true רק בפעם הראשונה
-                    System.out.println();
                     System.out.println(indent(depth) + "■ " + header.getLabel());
                 }
             }
-
             int leafDepth = ancestors.size() + 1;
-            String label = c.getLabel().isEmpty()
-                    ? levelName(sourceId, leafDepth)
-                    : c.getLabel();
+            String label = c.getLabel().isEmpty() ? ContentQueries.levelName(sourceId, leafDepth) : c.getLabel();
             System.out.println(indent(leafDepth) + label + ": " + c.getText());
         }
     }
 
-    /** האבות של רכיב, מהעליון ביותר עד הישיר. */
-    private static List<Component> ancestorsOf(Component c) {
-        List<Component> result = new ArrayList<>();
-        Long parentId = c.getParentId();
-        while (parentId != null) {
-            Component parent = findComponent(parentId);
-            if (parent == null) {
-                break;
-            }
-            result.add(0, parent); // הוספה בהתחלה, כדי שהעליון יהיה ראשון
-            parentId = parent.getParentId();
+    private static String statusText(DailyStatus status) {
+        switch (status.getState()) {
+            case COMPLETED:
+                return "✓ סיימת";
+            case IN_PROGRESS:
+                return "◐ באמצע";
+            case NOT_STARTED:
+                return "○ לא התחלת";
+            default:
+                return "— אין הספק";
         }
-        return result;
     }
 
-    // ================= "שאילתות" על המסד המזויף =================
-
-    private static SourceSchedule findDefaultSchedule(long sourceId) {
-        for (DefaultSourceSchedule d : FakeContentDb.getDefaultSourceSchedules()) {
-            if (d.getSourceId() == sourceId) {
-                for (SourceSchedule s : FakeContentDb.getSourceSchedules()) {
-                    if (s.getId() == d.getSourceScheduleId()) {
-                        return s;
-                    }
-                }
-            }
-        }
-        return null;
+    private static String scheduleTitle(long sourceId) {
+        Long scheduleId = DailyProcess.getScheduleId(sourceId);
+        SourceSchedule schedule = (scheduleId == null) ? null : ContentQueries.getSchedule(scheduleId);
+        return (schedule == null) ? "בלי לוח" : schedule.getTitle();
     }
 
-    private static SchedulePortion findPortion(long scheduleId, LocalDate date) {
-        for (SchedulePortion p : FakeContentDb.getSchedulePortions()) {
-            if (p.getScheduleId() == scheduleId && p.getDate().equals(date)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
-    private static Component findComponent(long id) {
-        for (Component c : FakeContentDb.getComponents()) {
-            if (c.getId() == id) {
-                return c;
-            }
-        }
-        return null;
-    }
-
-    private static String levelName(long sourceId, int depth) {
-        for (SourceLevel l : FakeContentDb.getSourceLevels()) {
-            if (l.getSourceId() == sourceId && l.getDepth() == depth) {
-                return l.getName();
-            }
-        }
-        return "";
-    }
-
-    // ================= קלט מהמשתמש =================
+    // ================= קלט =================
 
     /** קורא מספר בין min ל-max, ושואל שוב עד שמקבל מספר תקין. */
     private static int readNumber(int min, int max) {
@@ -243,24 +281,10 @@ public class Main {
         }
     }
 
-    /** Enter = היום. אחרת תאריך בפורמט yyyy-mm-dd. */
-    private static LocalDate readDate() {
-        while (true) {
-            System.out.println("תאריך (Enter = היום, או למשל 2026-11-23):");
-            System.out.print("> ");
-            String line = scanner.nextLine().trim();
-            if (line.isEmpty()) {
-                return LocalDate.now();
-            }
-            try {
-                return LocalDate.parse(line);
-            } catch (DateTimeParseException e) {
-                System.out.println("תאריך לא תקין.");
-            }
-        }
+    private static void pause() {
+        System.out.println("(Enter להמשך)");
+        scanner.nextLine();
     }
-
-    // ================= עזרי הדפסה =================
 
     private static String indent(int depth) {
         return "  ".repeat(depth - 1);
