@@ -29,8 +29,8 @@ public final class TextFormats {
     @NonNull
     private static List<String> toStringList (@NonNull List<TitleNode> chain) {
         List<String> stringList = new ArrayList<>(chain.size());
-        for (TitleNode titlenode : chain)
-            stringList.add(titlenode.getLabel());
+        for (TitleNode titleNode : chain)
+            stringList.add(titleNode.getLabel());
         return stringList;
     }
 
@@ -54,15 +54,10 @@ public final class TextFormats {
     public static List<String> resultPath(String sourceLabel, List<String> ancestorLabels, String ownLabel) {
         List<String> resultPath = new ArrayList<>();
         resultPath.add(sourceLabel);
-        List<String> ancestorLabelsList = new ArrayList<>(); //חלופה שהוצעה הייתה להשתמש ברשימה אחת. להכניס אליה קודם את ה"אבות. ואז להכניס להתחלה את תווית המקור באמצעות List.addFirst. אבל נמנענו ממנה כיוון שהSDK המינימלי הוא 24. והמתודה המבוקשת דורשת מינימום של 35. בחרנו בSDK מינימלי נמוך כי קהל היעד של האפליקציה כולל הרבה אנשים עם טלפונים ישנים וישנים מאוד.
-        for(String ancestorLabel : ancestorLabels)
-            ancestorLabelsList.add(ancestorLabel);
-        resultPath.addAll(ancestorLabelsList);
-        resultPath.add(ownLabel);
+        resultPath.addAll(ancestorLabels);
+        if(!ownLabel.isEmpty()) resultPath.add(ownLabel);
 
         return List.copyOf(resultPath);
-
-
     }
 
     private TextFormats() {/*Utility class*/}
